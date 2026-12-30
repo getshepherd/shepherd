@@ -27,7 +27,7 @@ fn foreground(info: &Value) -> Option<String> {
 
 impl Mux for Client {
     fn kind(&self) -> Kind {
-        Kind::Herdr
+        Client::kind(self)
     }
 
     fn snapshot(&self) -> Reply<'_, Snapshot> {
@@ -120,8 +120,9 @@ impl Mux for Client {
         Box::pin(async { Ok(()) })
     }
 
+    /// Only herdr has herdr's sessions, machines, plugins and popups; Flockr speaks its API but not those extras.
     fn herdr(&self) -> Option<&Client> {
-        Some(self)
+        (Client::kind(self) == Kind::Herdr).then_some(self)
     }
 }
 

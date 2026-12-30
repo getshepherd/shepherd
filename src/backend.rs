@@ -24,27 +24,35 @@ pub enum Kind {
     Hc,
     Rex,
     Tmux,
+    /// Flockr: herdr's hard fork (Apache-2.0), which speaks the same socket API.
+    Flockr,
     #[default]
     #[serde(other)]
     Herdr,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Herdr, Kind::Hc, Kind::Rex, Kind::Tmux];
+    pub const ALL: [Kind; 5] = [Kind::Herdr, Kind::Flockr, Kind::Hc, Kind::Rex, Kind::Tmux];
 
     pub fn name(self) -> &'static str {
         match self {
             Kind::Herdr => "herdr",
+            Kind::Flockr => "flockr",
             Kind::Hc => "herdr-core",
             Kind::Rex => "rex",
             Kind::Tmux => "tmux",
         }
     }
 
-    /// Its mark in the backend pickers; herdr-core runs on herdr's, as in mochi.
+    /// Whether it speaks herdr's socket API: herdr itself, and Flockr, its hard fork.
+    pub fn speaks_herdr(self) -> bool {
+        matches!(self, Kind::Herdr | Kind::Flockr)
+    }
+
+    /// Its mark in the backend pickers; herdr-core and Flockr (herdr's hard fork) run on herdr's, as in mochi.
     pub fn icon(self) -> &'static str {
         match self {
-            Kind::Herdr | Kind::Hc => "icons/herdr-mark.svg",
+            Kind::Herdr | Kind::Flockr | Kind::Hc => "icons/herdr-mark.svg",
             Kind::Rex => "icons/rex-mark.svg",
             Kind::Tmux => "icons/tmux-mark.svg",
         }
@@ -54,6 +62,7 @@ impl Kind {
     pub fn key(self) -> &'static str {
         match self {
             Kind::Herdr => "herdr",
+            Kind::Flockr => "flockr",
             Kind::Hc => "hc",
             Kind::Rex => "rex",
             Kind::Tmux => "tmux",
@@ -65,7 +74,7 @@ impl Kind {
         match self {
             Kind::Hc => crate::hc::facts::facts(),
             Kind::Rex => crate::rex::facts::facts(),
-            Kind::Herdr | Kind::Tmux => Vec::new(),
+            Kind::Herdr | Kind::Flockr | Kind::Tmux => Vec::new(),
         }
     }
 
@@ -74,7 +83,7 @@ impl Kind {
         match self {
             Kind::Hc => crate::hc::facts::run(args),
             Kind::Rex => crate::rex::facts::run(args),
-            Kind::Herdr | Kind::Tmux => anyhow::bail!("{} has no jobs", self.name()),
+            Kind::Herdr | Kind::Flockr | Kind::Tmux => anyhow::bail!("{} has no jobs", self.name()),
         }
     }
 
@@ -82,6 +91,7 @@ impl Kind {
     pub fn installed(self) -> bool {
         match self {
             Kind::Herdr => true,
+            Kind::Flockr => crate::mock::dir().is_none() && crate::herdr::find_program("flockr").is_some(),
             Kind::Hc => crate::hc::installed(),
             Kind::Rex => crate::rex::installed(),
             Kind::Tmux => crate::tmux::installed(),
@@ -306,6 +316,7 @@ impl Backend {
     pub fn of(kind: Kind, socket: Option<String>) -> Self {
         match kind {
             Kind::Herdr => Self::on(socket.filter(|p| !p.trim().is_empty()).map_or_else(Client::local, |p| Client::at(p.into()))),
+            Kind::Flockr => Self::on(Client::flockr()),
             Kind::Hc => Self::own(Arc::new(crate::hc::Hc::default())),
             Kind::Rex => Self::own(Arc::new(crate::rex::Rex::default())),
             Kind::Tmux => Self::own(Arc::new(crate::tmux::Tmux::default())),
@@ -414,5 +425,15 @@ mod tests {
         assert_eq!(serde_json::to_value(Kind::Tmux).unwrap(), json!("tmux"));
         assert_eq!(serde_json::from_value::<Kind>(json!("hc")).unwrap(), Kind::Hc);
         assert_eq!(serde_json::from_value::<Kind>(json!("someday")).unwrap(), Kind::Herdr);
+        assert_eq!(serde_json::to_value(Kind::Flockr).unwrap(), json!("flockr"));
+        assert_eq!(serde_json::from_value::<Kind>(json!("flockr")).unwrap(), Kind::Flockr);
+        assert!(Kind::Flockr.speaks_herdr() && Kind::Herdr.speaks_herdr() && !Kind::Hc.speaks_herdr());
+    }
+
+    #[test]
+    fn flockr_is_herdrs_protocol_without_herdrs_extras() {
+        let backend = Backend::of(Kind::Flockr, Some("/tmp/ignored.sock".into()));
+        assert_eq!(backend.kind(), Kind::Flockr);
+        assert!(backend.herdr().is_none());
     }
 }

@@ -731,6 +731,7 @@ impl Shell {
                 s.herdr_machine = machine.clone();
             }
         });
+        crate::herdr::set_kind(kind);
         if kind == Kind::Herdr {
             crate::herdr::set_socket(socket.clone()); // also when the settings could not be saved
         }

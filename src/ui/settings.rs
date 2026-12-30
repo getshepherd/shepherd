@@ -249,6 +249,7 @@ pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     let saved = settings.save(&path);
     cx.global_mut::<SettingsGlobal>().error = saved.err().map(|e| format!("cannot save {}: {e:#}", path.display()));
     crate::browser_extensions::sync(&settings.browser_extensions);
+    crate::herdr::set_kind(settings.backend);
     set_binary(settings.herdr_bin.clone());
     crate::hc::set_sync(settings.hc_sync);
     set_socket(settings.herdr_socket.clone());

@@ -1,3 +1,4 @@
+use crate::backend::Kind;
 use anyhow::{Context, anyhow};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -22,6 +23,7 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 #[derive(Debug, Clone)]
 pub struct Client {
     path: PathBuf,
+    kind: Kind,
 }
 
 impl Client {
@@ -32,11 +34,24 @@ impl Client {
     }
 
     pub fn at(path: PathBuf) -> Self {
-        Self { path }
+        Self { path, kind: Kind::Herdr }
+    }
+
+    /// Flockr's API socket: `FLOCKR_SOCKET_PATH`, else `flockr.sock` in flockr's folder. Flockr is herdr's hard
+    /// fork (protocol 22), so it speaks the same JSON API over this socket.
+    pub fn flockr() -> Self {
+        let path = std::env::var_os("FLOCKR_SOCKET_PATH")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| super::config::config_home().join("flockr").join("flockr.sock"));
+        Self { path, kind: Kind::Flockr }
     }
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn kind(&self) -> Kind {
+        self.kind
     }
 
     // ponytail: one connection per request, like herdr's own CLI; pool if latency ever shows up.
@@ -44,7 +59,7 @@ impl Client {
     async fn send(&self, method: &str, params: Value) -> anyhow::Result<(WriteHalf<AsyncStream>, Lines<BufReader<ReadHalf<AsyncStream>>>)> {
         let stream = connect_async(&self.path)
             .await
-            .with_context(|| format!("herdr is not reachable at {}", self.path.display()))?;
+            .with_context(|| format!("{} is not reachable at {}", self.kind.name(), self.path.display()))?;
         let (r, mut w) = tokio::io::split(stream);
         let id = format!("s{}", NEXT_ID.fetch_add(1, Ordering::Relaxed));
         let line = json!({"id": id, "method": method, "params": params});

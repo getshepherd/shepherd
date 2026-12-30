@@ -41,25 +41,28 @@ pub(super) async fn sync_loop(this: gpui::WeakEntity<Shell>, rt: tokio::runtime:
                 rx
             }
             Err(err) => {
-                // the other backends start their own server
-                let no_server = backend.herdr().is_some() && crate::herdr::no_server(&err);
+                // herdr and Flockr (herdr's hard fork) share the socket API; the other backends start their own server
+                let kind = backend.kind();
+                let no_server = kind.speaks_herdr() && crate::herdr::no_server(&err);
                 // a server that answers but won't subscribe may speak another protocol: its ping says which
                 let outdated = if no_server { None } else { check_protocol(&this, &rt, &backend, cx).await };
                 if no_server && Instant::now() >= next_start {
-                    // no herdr anywhere: Shepherd downloads it, once a launch, then starts it
-                    let fetched = if crate::herdr::missing() && !std::mem::replace(&mut downloaded, true) {
+                    // no herdr anywhere: Shepherd downloads it, once a launch, then starts it. Flockr is the user's
+                    // own install (its default binary is on PATH), so only its server is started here.
+                    let name = kind.name();
+                    let fetched = if kind == crate::backend::Kind::Herdr && crate::herdr::missing() && !std::mem::replace(&mut downloaded, true) {
                         let _ = this.update(cx, |s, cx| {
-                            s.error = Some("Downloading herdr…".into());
+                            s.error = Some(format!("Downloading {name}…"));
                             cx.notify()
                         });
-                        rt.spawn_blocking(crate::herdr::install).await.expect("tokio").map(drop).map_err(|e| format!("herdr isn't installed and Shepherd couldn't download it: {e:#}"))
+                        rt.spawn_blocking(crate::herdr::install).await.expect("tokio").map(drop).map_err(|e| format!("{name} isn't installed and Shepherd couldn't download it: {e:#}"))
                     } else {
                         Ok(())
                     };
-                    match fetched.and_then(|()| crate::herdr::start_server().map_err(|e| format!("herdr isn't running and Shepherd couldn't start it: {e}"))) {
+                    match fetched.and_then(|()| crate::herdr::start_server().map_err(|e| format!("{name} isn't running and Shepherd couldn't start it: {e}"))) {
                         Ok(()) => (spawned, start_error, next_start) = (Some(Instant::now()), None, Instant::now() + Duration::from_secs(10)),
                         Err(e) => {
-                            start_error = Some(format!("{e}. Install herdr or set its path in Settings."));
+                            start_error = Some(format!("{e}. Install {name} or set its path in Settings."));
                             next_start = Instant::now() + Duration::from_secs(60);
                         }
                     }
@@ -67,7 +70,7 @@ pub(super) async fn sync_loop(this: gpui::WeakEntity<Shell>, rt: tokio::runtime:
                 let message = match (&start_error, spawned) {
                     _ if outdated.is_some() => outdated.unwrap_or_default(),
                     (Some(e), _) if no_server => e.clone(),
-                    (None, Some(at)) if no_server && at.elapsed() < Duration::from_secs(10) => "Starting herdr…".into(),
+                    (None, Some(at)) if no_server && at.elapsed() < Duration::from_secs(10) => format!("Starting {}…", backend.kind().name()),
                     _ => format!("{err:#}"),
                 };
                 let alive = this.update(cx, |s, cx| {

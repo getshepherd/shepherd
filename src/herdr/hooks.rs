@@ -94,7 +94,7 @@ pub fn load() -> anyhow::Result<Vec<Project>> {
 
 /// Installs or updates the plugin, links it into herdr if it is not yet, and writes `projects` to `hooks.conf`.
 pub fn save(projects: &[Project], stale: impl Fn() -> bool) -> anyhow::Result<()> {
-    save_in(&super::config::dir(), &super::session::binary(), projects, &stale)
+    save_in(&super::config::dir(), &super::session::herdr_binary(), projects, &stale)
 }
 
 /// One save at a time, and only the latest: an older one let through after it would put back what it removed.
@@ -248,7 +248,7 @@ fn save_script(projects: &[Project]) -> String {
 
 /// At start: a plugin installed by an older Shepherd gets this one's files. Never installs one.
 pub fn refresh() -> anyhow::Result<()> {
-    refresh_in(&super::config::dir(), &super::session::binary())
+    refresh_in(&super::config::dir(), &super::session::herdr_binary())
 }
 
 fn refresh_in(herdr_dir: &Path, herdr: &str) -> anyhow::Result<()> {

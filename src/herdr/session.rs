@@ -5,7 +5,7 @@
 //! another herdr version, no socket — it falls back to a `herdr terminal session control <pane>` child (base64
 //! frames in, JSON command lines out), where mouse capture stays unknown.
 use super::wire::{self, AttachScrollDirection, AttachScrollSource, ClientMessage, MousePosition, ServerMessage};
-use crate::backend::{Mode, SessionEvent, Terminal};
+use crate::backend::{Kind, Mode, SessionEvent, Terminal};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use serde_json::{Value, json};
@@ -14,11 +14,36 @@ use super::socket::{self, Stream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 static BINARY: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
 static SOCKET: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+/// The herdr-protocol backend the session helpers speak for: Flockr when true, herdr when false.
+static FLOCKR: AtomicBool = AtomicBool::new(false);
+
+/// Which herdr-protocol backend the session helpers speak for: herdr itself, or Flockr (its hard fork).
+pub fn set_kind(kind: Kind) {
+    FLOCKR.store(kind == Kind::Flockr, Ordering::Relaxed);
+}
+
+fn flockr() -> bool {
+    FLOCKR.load(Ordering::Relaxed)
+}
+
+fn product() -> &'static str {
+    if flockr() { "flockr" } else { "herdr" }
+}
+
+/// Where the active product keeps its config, sessions and sockets.
+fn dir() -> PathBuf {
+    super::config::config_home().join(product())
+}
+
+fn sock_file() -> &'static str {
+    if flockr() { "flockr.sock" } else { "herdr.sock" }
+}
 
 /// The herdr binary sessions run (from settings); `None` is `herdr` on PATH. `SHEPHERD_HERDR` overrides it.
 pub fn set_binary(path: Option<String>) {
@@ -30,25 +55,40 @@ pub fn set_socket(path: Option<String>) {
     *SOCKET.write().unwrap() = path.filter(|p| !p.trim().is_empty());
 }
 
-/// herdr's client socket, resolved as herdr does: `HERDR_CLIENT_SOCKET_PATH`, else `<api socket stem>-client.sock`
-/// next to the API socket.
+/// The active product's client socket, resolved as it does: `HERDR_CLIENT_SOCKET_PATH` (Flockr:
+/// `FLOCKR_CLIENT_SOCKET_PATH`), else `<api socket stem>-client.sock` next to the API socket.
 pub(super) fn client_socket() -> PathBuf {
-    if let Some(path) = std::env::var_os("HERDR_CLIENT_SOCKET_PATH") {
+    let env = if flockr() { "FLOCKR_CLIENT_SOCKET_PATH" } else { "HERDR_CLIENT_SOCKET_PATH" };
+    if let Some(path) = std::env::var_os(env) {
         return path.into();
     }
     let api = api_socket();
-    let stem = api.file_stem().and_then(|s| s.to_str()).unwrap_or("herdr").to_string();
+    let stem = api.file_stem().and_then(|s| s.to_str()).unwrap_or(product()).to_string();
     api.with_file_name(format!("{stem}-client.sock"))
 }
 
-/// herdr's API socket: from settings, else `HERDR_SOCKET_PATH`, else `herdr.sock` in herdr's folder.
+/// herdr's API socket (Flockr: `FLOCKR_SOCKET_PATH`): from settings for herdr, else the env var, else `<product>.sock`
+/// in its folder.
 pub fn api_socket() -> PathBuf {
+    if flockr() {
+        return std::env::var_os("FLOCKR_SOCKET_PATH").map(PathBuf::from).unwrap_or_else(|| dir().join(sock_file()));
+    }
     SOCKET.read().unwrap().clone().map(PathBuf::from).or_else(|| std::env::var_os("HERDR_SOCKET_PATH").map(PathBuf::from)).unwrap_or_else(|| {
-        super::config::dir().join("herdr.sock")
+        dir().join(sock_file())
     })
 }
 
+/// The binary sessions run: `flockr` on Flockr, else herdr (from settings or `SHEPHERD_HERDR`).
 pub(super) fn binary() -> String {
+    if flockr() {
+        let found = || find_program("flockr").map(|p| p.to_string_lossy().into_owned());
+        return std::env::var("SHEPHERD_FLOCKR").ok().or_else(found).unwrap_or_else(|| "flockr".into());
+    }
+    herdr_binary()
+}
+
+/// herdr's own binary: what its hooks and config use, whatever backend is shown.
+pub(super) fn herdr_binary() -> String {
     let found = || find_program("herdr").map_or_else(|| "herdr".into(), |p| p.to_string_lossy().into_owned());
     std::env::var("SHEPHERD_HERDR").ok().or_else(|| BINARY.read().unwrap().clone()).unwrap_or_else(found)
 }
@@ -71,16 +111,17 @@ pub fn no_server(err: &anyhow::Error) -> bool {
     })
 }
 
-/// The herdr session whose server listens on `socket`: `Some(None)` for the default one, `Some(Some(name))` for
-/// `herdr --session <name>`, `None` for any other socket. `config` is herdr's folder.
+/// The session whose server listens on `socket`: `Some(None)` for the default one, `Some(Some(name))` for
+/// `<product> --session <name>`, `None` for any other socket. `config` is the product's folder.
 fn session_of(socket: &Path, config: &Path) -> Option<Option<String>> {
-    if socket == config.join("herdr.sock") {
+    let socket_name = sock_file();
+    if socket == config.join(socket_name) {
         return Some(None);
     }
     let dir = socket.strip_prefix(config.join("sessions")).ok()?;
     let mut parts = dir.iter();
     match (parts.next(), parts.next(), parts.next()) {
-        (Some(name), Some(file), None) if file == "herdr.sock" => Some(Some(name.to_string_lossy().into_owned())),
+        (Some(name), Some(file), None) if file == socket_name => Some(Some(name.to_string_lossy().into_owned())),
         _ => None,
     }
 }
@@ -91,8 +132,8 @@ fn session_of(socket: &Path, config: &Path) -> Option<Option<String>> {
 /// share it.
 pub fn start_server() -> std::io::Result<()> {
     let socket = api_socket();
-    let Some(session) = session_of(&socket, &super::config::dir()) else {
-        return Err(std::io::Error::other(format!("{} is not a herdr session's socket, so Shepherd leaves starting it to you", socket.display())));
+    let Some(session) = session_of(&socket, &dir()) else {
+        return Err(std::io::Error::other(format!("{} is not a {} session's socket, so Shepherd leaves starting it to you", socket.display(), product())));
     };
     let mut command = Command::new(binary());
     if let Some(name) = session {
@@ -107,8 +148,11 @@ pub fn start_server() -> std::io::Result<()> {
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         std::os::windows::process::CommandExt::creation_flags(&mut command, DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
     }
-    // Shepherd may itself run inside a herdr pane: the server must not take that pane's context.
-    for var in ["HERDR_ENV", "HERDR_PANE_ID", "HERDR_TAB_ID", "HERDR_WORKSPACE_ID", "HERDR_SOCKET_PATH", "HERDR_CLIENT_SOCKET_PATH"] {
+    // Shepherd may itself run inside a herdr (or Flockr) pane: the server must not take that pane's context.
+    for var in [
+        "HERDR_ENV", "HERDR_PANE_ID", "HERDR_TAB_ID", "HERDR_WORKSPACE_ID", "HERDR_SOCKET_PATH", "HERDR_CLIENT_SOCKET_PATH",
+        "FLOCKR_ENV", "FLOCKR_PANE_ID", "FLOCKR_TAB_ID", "FLOCKR_WORKSPACE_ID", "FLOCKR_SOCKET_PATH", "FLOCKR_CLIENT_SOCKET_PATH",
+    ] {
         command.env_remove(var);
     }
     let mut child = command.spawn()?;
@@ -129,7 +173,7 @@ pub struct SessionInfo {
 /// herdr's sessions, from `herdr session list --json`.
 pub fn sessions() -> anyhow::Result<Vec<SessionInfo>> {
     let out = crate::process::command(binary()).args(["session", "list", "--json"]).stdin(Stdio::null()).output()?;
-    anyhow::ensure!(out.status.success(), "herdr session list: {}", String::from_utf8_lossy(&out.stderr).trim());
+    anyhow::ensure!(out.status.success(), "{} session list: {}", product(), String::from_utf8_lossy(&out.stderr).trim());
     parse_sessions(&out.stdout)
 }
 
@@ -143,7 +187,7 @@ fn parse_sessions(json: &[u8]) -> anyhow::Result<Vec<SessionInfo>> {
 
 /// The name of the herdr session Shepherd talks to: `default`, a named one, or `None` for a socket of its own.
 pub fn current_session() -> Option<String> {
-    session_of(&api_socket(), &super::config::dir()).map(|name| name.unwrap_or_else(|| "default".into()))
+    session_of(&api_socket(), &dir()).map(|name| name.unwrap_or_else(|| "default".into()))
 }
 
 /// herdr's rule for a session's name: ASCII letters, digits, `.`, `_` and `-`.
@@ -154,7 +198,7 @@ pub fn valid_session_name(name: &str) -> bool {
 /// The session `name` where herdr keeps it. herdr has no command to make one: its server makes it on first start,
 /// which Shepherd does when nothing answers on the socket.
 pub fn new_session(name: &str) -> SessionInfo {
-    let socket = super::config::dir().join("sessions").join(name).join("herdr.sock");
+    let socket = dir().join("sessions").join(name).join(sock_file());
     SessionInfo { name: name.into(), running: false, socket_path: socket.to_string_lossy().into_owned(), default: false }
 }
 
@@ -235,7 +279,7 @@ impl Session {
     fn spawn_cli(pane: &str, cols: u16, rows: u16, mode: Mode) -> anyhow::Result<(Session, UnboundedReceiver<SessionEvent>)> {
         let herdr = binary();
         let mut child = crate::process::command(&herdr)
-            .envs(SOCKET.read().unwrap().clone().map(|p| ("HERDR_SOCKET_PATH", p)))
+            .envs(SOCKET.read().unwrap().clone().filter(|_| !flockr()).map(|p| ("HERDR_SOCKET_PATH", p)))
             .args(["terminal", "session", if mode == Mode::Observe { "observe" } else { "control" }, pane])
             .args(["--cols", &cols.to_string(), "--rows", &rows.to_string()])
             .args((mode == Mode::Takeover).then_some("--takeover"))

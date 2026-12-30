@@ -56,6 +56,12 @@ Shepherd can also run on [herdr-core](https://herdr.dev/core) (`hc`), the termin
 
 herdr-core has terminals, not workspaces, so the Herdr app keeps its spaces, tabs and splits in a document in the core, and Shepherd shares that document: what you open, move or close in one shows in the other. Focus and zoom stay each one's own, a tab holding a mod or a stack can only be rearranged in the app, and Shepherd keeps a copy of the app's document from before its first write, as `shepherd-herdr-app-backup`. Terminals no space holds show under Other terminals. Off (Settings → Backend → Sync with the Herdr app), Shepherd keeps its own layout, and shows the app's terminals grouped by their labels. Plugins, popups, Kitty images and resuming agents after a reboot are herdr's and don't work there. Worktrees do: Shepherd makes them with git in `~/.herdr/worktrees` and runs a project's commands from Settings → Worktrees itself, so there they run only while Shepherd is open. An agent shows its status only if it reports it (Claude Code and pi do).
 
+### Flockr
+
+Shepherd can also run on [Flockr](https://flockr.sh), herdr's hard fork (Apache-2.0), as an experiment. Switch to it in Settings → Backend, or with Switch backend in the command panel. Flockr speaks herdr's socket API (protocol 22), so Shepherd talks to it the same way: workspaces, tabs, panes, agents and worktrees, each as herdr shows them.
+
+Flockr's own binary (`flockr` on PATH, or `SHEPHERD_FLOCKR`) runs its server when nothing answers, and Shepherd looks for its socket at `FLOCKR_SOCKET_PATH`, else `~/.config/flockr/flockr.sock`. Plugins, popups, saved machines and the herdr session bar are herdr's and stay on the herdr backend; Flockr's flock, cross-machine messages, phone and web apps are Flockr's own and are not part of Shepherd.
+
 ### Rex
 
 Shepherd can also run on [Rex](https://www.superlogical.com/rex/docs), as an experiment, on a Mac with Rex installed. Switch to it in Settings → Backend, or with Switch backend in the command panel. Shepherd starts Rex's server if nothing answers. That page also shows the server, `init.lua`, the agent skill, terminfo and hosts, reloads the config and sets up what is missing.

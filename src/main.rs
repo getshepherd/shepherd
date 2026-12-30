@@ -33,6 +33,7 @@ fn main() {
         // `SHEPHERD_WELCOME` shows the welcome card anyway (screenshots)
         let first_run = !path.exists() || std::env::var_os("SHEPHERD_WELCOME").is_some();
         let (settings, error) = shepherd::settings::Settings::load(&path);
+        shepherd::herdr::set_kind(settings.backend);
         shepherd::herdr::set_binary(settings.herdr_bin.clone());
         shepherd::hc::set_sync(settings.hc_sync);
         shepherd::herdr::set_socket(settings.herdr_socket.clone());
